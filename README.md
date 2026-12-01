@@ -67,6 +67,12 @@ Use `-profile small`, `-profile medium`, or `-profile large` to override the def
 
 - `ExportedAnnotations/` containing exported `.ome.tif` region files.
 - `qupath_large_annotation_export.log` with full QuPath run logs.
+- `pipeline_info/` with the run records:
+  - `execution_report_<time>.html`: Nextflow execution report (per-task CPU, memory, time; status of every task).
+  - `execution_timeline_<time>.html`: timeline of all tasks.
+  - `execution_trace_<time>.txt`: per-task table (status, exit code, duration, %CPU, peak memory, read/write).
+  - `pipeline_dag_<time>.html`: workflow diagram.
+  - `run_info_<time>.json`: all parameters (including `qupath_bin`, which gives the QuPath version), pipeline name, version, Git revision and commit, Nextflow version, run name and command line.
 
 ## Notes
 
