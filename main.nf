@@ -109,7 +109,30 @@ process EXPORT_LARGE_ANNOTATION_REGIONS {
     """
 }
 
+
+// Write <outdir>/pipeline_info/run_info_<time>.json: parameters, pipeline commit, Nextflow version, command line.
+def writeRunInfo() {
+    def info = [
+        pipeline     : workflow.manifest.name,
+        version      : workflow.manifest.version,
+        revision     : workflow.revision,
+        commit       : workflow.commitId,
+        run_name     : workflow.runName,
+        session_id   : workflow.sessionId?.toString(),
+        start        : workflow.start?.toString(),
+        profile      : workflow.profile,
+        nextflow     : nextflow.version.toString(),
+        command_line : workflow.commandLine,
+        params       : params.collectEntries { k, v -> [k, (v instanceof Number || v instanceof Boolean || v == null) ? v : v.toString()] }
+    ]
+    def dir = file("${params.outdir}/pipeline_info")
+    dir.mkdirs()
+    def stamp = new java.util.Date().format('yyyy-MM-dd_HH-mm-ss')
+    file("${dir}/run_info_${stamp}.json").text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(info))
+}
+
 workflow {
+    writeRunInfo()
     if (!params.project) {
         error "Missing required parameter: --project"
     }
