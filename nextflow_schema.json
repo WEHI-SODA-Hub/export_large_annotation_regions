@@ -2,19 +2,32 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/BioimageAnalysisCoreWEHI/export_large_annotation_regions/main/nextflow_schema.json",
   "title": "export_large_annotation_regions pipeline parameters",
-  "description": "Headless QuPath export of large annotation regions from a QuPath project",
+  "description": "Export annotation regions from a QuPath project as OME-TIFF files",
   "type": "object",
   "$defs": {
     "input_output_options": {
       "title": "Input/output options",
       "type": "object",
-      "required": ["project", "outdir"],
+      "required": [
+        "project",
+        "outdir"
+      ],
       "properties": {
         "project": {
           "type": "string",
           "format": "file-path",
           "exists": true,
           "description": "Path to QuPath project .qpproj file"
+        },
+        "writer": {
+          "type": "string",
+          "default": "auto",
+          "enum": [
+            "auto",
+            "python",
+            "qupath"
+          ],
+          "description": "auto: export with Python, and use QuPath only for images that Python cannot read the same way. python: Python only. qupath: QuPath for all images."
         },
         "qupath_bin": {
           "type": "string",
@@ -28,7 +41,7 @@
           "format": "file-path",
           "exists": true,
           "default": "bin/export_large_annotation_region.groovy",
-          "description": "Path to Groovy script run by QuPath in headless mode"
+          "description": "Groovy script of the QuPath writer"
         },
         "target_annotation_names": {
           "type": "string",
@@ -37,26 +50,35 @@
         },
         "downsample": {
           "type": "number",
-          "minimum": 0.000001,
+          "minimum": 1e-06,
           "default": 1.0,
           "description": "Downsample factor for region export (1.0 = full resolution)"
         },
         "compression_type": {
           "type": "string",
           "default": "LZW",
-          "description": "OME-TIFF compression type passed to QuPath, for example LZW"
+          "description": "OME-TIFF compression. JPEG, J2K and J2K_LOSSY are written with QuPath.",
+          "enum": [
+            "LZW",
+            "ZLIB",
+            "UNCOMPRESSED",
+            "DEFAULT",
+            "JPEG",
+            "J2K",
+            "J2K_LOSSY"
+          ]
         },
         "tile_size": {
           "type": "integer",
           "minimum": 1,
           "default": 512,
-          "description": "Tile width/height in pixels used by OMEPyramidWriter"
+          "description": "Tile width and height in pixels. Use a multiple of 16."
         },
         "num_cpus": {
           "type": "integer",
           "minimum": 1,
-          "default": 48,
-          "description": "Number of CPUs/threads used internally by QuPath export"
+          "default": 36,
+          "description": "Threads of the QuPath writer. Not used by the Python writer."
         },
         "big_tiff": {
           "type": "boolean",
@@ -77,7 +99,14 @@
           "type": "string",
           "default": "copy",
           "description": "Method used by Nextflow publishDir",
-          "enum": ["symlink", "rellink", "link", "copy", "copyNoFollow", "move"]
+          "enum": [
+            "symlink",
+            "rellink",
+            "link",
+            "copy",
+            "copyNoFollow",
+            "move"
+          ]
         }
       }
     },
@@ -95,7 +124,11 @@
     }
   },
   "allOf": [
-    { "$ref": "#/$defs/input_output_options" },
-    { "$ref": "#/$defs/generic_options" }
+    {
+      "$ref": "#/$defs/input_output_options"
+    },
+    {
+      "$ref": "#/$defs/generic_options"
+    }
   ]
 }
