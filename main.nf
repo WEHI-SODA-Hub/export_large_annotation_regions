@@ -3,7 +3,10 @@ nextflow.enable.dsl = 2
 params.project = null
 params.qupath_bin = "/stornext/System/data/software/rhel/9/base/tools/QuPath/0.7.0/bin/QuPath"
 params.script = "${projectDir}/bin/export_large_annotation_region.groovy"
-params.list_images_script = "${projectDir}/bin/list_project_images.groovy"
+// auto:   export with Python, and use QuPath only for images that Python cannot read the same way
+// python: export with Python, and stop with an error for those images
+// qupath: export every image with QuPath
+params.writer = "auto"
 // Empty exports every annotation, which is the only default that generalises:
 // there is no annotation name every project shares. It also has to be empty
 // rather than an example name because the launcher form omits blank fields
@@ -21,30 +24,78 @@ params.publish_dir_mode = "copy"
 params.validate_params = true
 
 /*
- * List all image names in a QuPath project.
- * Stdout is one image name per line, consumed by splitText downstream.
+ * Read the project once and write one JSON file per image that has annotations to export.
+ * Each file holds the image path, the image metadata and the annotation outlines.
  */
-process LIST_IMAGES {
+process DESCRIBE_PROJECT {
     tag "${project_path}"
     label 'process_light'
 
+    publishDir "${params.outdir}", mode: params.publish_dir_mode, pattern: "describe_project.log"
+
     input:
-    tuple val(project_path), val(qupath_bin), val(list_script)
+    tuple val(project_path), val(qupath_bin), val(describe_script), val(target_annotation_names)
 
     output:
-    stdout
+    path "images/*.json", optional: true, emit: images
+    path "describe_project.log"
 
     script:
     """
     set -euo pipefail
-    "${qupath_bin}" script "${list_script}" --project "${project_path}" 2>/dev/null \
-      | grep -iE '\\.(tiff?|ome\\.tif|svs|ndpi|qptiff|czi|lif|vsi|scn|btf)\$'
+    mkdir -p images
+    "${qupath_bin}" script -a "${project_path}" -a images -a "${target_annotation_names}" "${describe_script}" \
+      2>&1 | tee describe_project.log
     """
 }
 
 /*
- * Export annotations for a single image.
- * Each image is processed as a separate Nextflow task, enabling parallelism.
+ * Export the annotations of one image with Python (tifffile).
+ * An image that Python cannot read the same way as QuPath is reported in needs_qupath.
+ */
+process EXPORT_REGIONS {
+    tag "${image_name}"
+    label 'process_export'
+
+    conda "${projectDir}/envs/export_regions.yml"
+    container 'community.wave.seqera.io/library/tifffile_pyarrow_rasterio_shapely_pruned:9cab11ac36e81144'
+
+    publishDir "${params.outdir}/ExportedAnnotations", mode: params.publish_dir_mode, pattern: "*.ome.tif"
+    publishDir "${params.outdir}", mode: params.publish_dir_mode, pattern: "annotation_export_*.log"
+
+    input:
+    tuple val(image_name), path(info), path(image, stageAs: 'source/*')
+
+    output:
+    path "*.ome.tif", optional: true
+    path "annotation_export_*.log"
+    tuple val(image_name), path("needs_qupath"), optional: true, emit: unsupported
+
+    script:
+    def safe_name = image_name.replaceAll('[^a-zA-Z0-9_.-]', '_')
+    def bigtiff = params.big_tiff ? '' : '--no-bigtiff'
+    def pyramid = params.build_pyramid ? '' : '--no-pyramid'
+    """
+    set +e
+    python3 -u ${projectDir}/bin/export_regions.py ${info} \
+        --image ${image} \
+        --downsample ${params.downsample} \
+        --compression ${params.compression_type} \
+        --tile-size ${params.tile_size} \
+        --threads ${task.cpus} \
+        ${bigtiff} ${pyramid} \
+        2>&1 | tee "annotation_export_${safe_name}_${info.baseName}.log"
+    status=\${PIPESTATUS[0]}
+    if [ \$status -eq 3 ] && [ "${params.writer}" = "auto" ]; then
+        touch needs_qupath
+        exit 0
+    fi
+    exit \$status
+    """
+}
+
+/*
+ * Export the annotations of one image with QuPath. Slower and needs more memory than EXPORT_REGIONS.
  */
 process EXPORT_LARGE_ANNOTATION_REGIONS {
     tag "${image_name}"
@@ -160,14 +211,8 @@ workflow {
         error "Groovy script does not exist: ${params.script} (tried: ${scriptCandidates*.toString().join(', ')})"
     }
 
-    def listScriptParam = params.list_images_script.toString()
-    def listScriptCandidates = [
-        file(listScriptParam),
-        file("${projectDir}/${listScriptParam}")
-    ]
-    def listScriptFile = listScriptCandidates.find { candidate -> candidate.exists() }
-    if (!listScriptFile) {
-        error "List-images script does not exist: ${params.list_images_script} (tried: ${listScriptCandidates*.toString().join(', ')})"
+    if (!(params.writer in ['auto', 'python', 'qupath'])) {
+        error "writer must be auto, python or qupath, not: ${params.writer}"
     }
 
     def targetAnnotationNamesParam = params.get('target_annotation_names', '').toString()
@@ -188,22 +233,42 @@ workflow {
       error "num_cpus must be > 0"
     }
 
-    // Step 1 — discover images in the project
-    def list_input = channel.of(
-        tuple(
-            projectFile.toString(),
-            qupathExe.toString(),
-            listScriptFile.toString()
+    // Step 1: read the images and annotations from the project
+    DESCRIBE_PROJECT(
+        channel.of(
+            tuple(
+                projectFile.toString(),
+                qupathExe.toString(),
+                "${projectDir}/bin/describe_project.groovy".toString(),
+                targetAnnotationNamesParam
+            )
         )
     )
 
-    image_names = LIST_IMAGES(list_input)
-        .splitText()
-        .map { it.trim() }
-        .filter { it }
-        .distinct()  // guard against duplicate names if QuPath emits multiple lines per image
+    images = DESCRIBE_PROJECT.out.images
+        .flatten()
+        .map { json -> tuple(new groovy.json.JsonSlurper().parse(json), json) }
+        .branch { info, _json ->
+            python: params.writer != 'qupath' && (params.writer == 'python' || !info.qupath_only)
+            qupath: true
+        }
 
-    // Step 2 — fan out: one EXPORT task per image
+    // Step 2: one Python task per image. The real path is used so that the container can mount it.
+    EXPORT_REGIONS(
+        images.python.map { info, json ->
+            if (info.qupath_only) {
+                error "${info.image_name} cannot be exported with --writer python: ${info.qupath_only}"
+            }
+            tuple(info.image_name, json, file(info.image_path, glob: false).toRealPath())
+        }
+    )
+
+    // Step 3: images that need QuPath
+    image_names = images.qupath
+        .map { info, _json -> info.image_name }
+        .mix(EXPORT_REGIONS.out.unsupported.map { name, _flag -> name })
+        .distinct()
+
     export_input = image_names.map { img_name ->
         tuple(
             projectFile.toString(),

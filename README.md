@@ -1,81 +1,92 @@
 # export_large_annotation_regions
 
-Nextflow pipeline for exporting large annotation regions from a QuPath project using headless QuPath and a Groovy script.
+Nextflow pipeline that exports annotation regions from a QuPath project as OME-TIFF files. Each region is cropped to the bounding box of its annotation, and pixels outside the annotation are set to 0.
 
-## What it does
+## Steps
 
-- Runs QuPath in CLI mode against a `.qpproj` project.
-- Executes `export_large_annotation_region.groovy` to export selected annotation ROIs.
-- Collects exported OME-TIFF outputs from `ExportedAnnotations/`.
+1. `DESCRIBE_PROJECT`: QuPath reads the project once and writes the annotation outlines and image metadata of each image to a JSON file. The project is not changed.
+2. `EXPORT_REGIONS`: one Python task per image reads the image file and writes the regions (`bin/export_regions.py`).
+3. `EXPORT_LARGE_ANNOTATION_REGIONS`: QuPath exports the images that Python cannot read the same way as QuPath. This step is slower and needs more memory.
 
-## Required parameters
+With `--writer auto` (the default), step 3 is used for:
 
-- `--project` Path to QuPath project (`.qpproj`).
-- `--qupath_bin` Path to QuPath executable (default: `/stornext/System/data/software/rhel/9/base/tools/QuPath/0.7.0/bin/QuPath`).
-	Tested against QuPath 0.7.0 (Groovy 5, Java 25) and 0.6.0. To run against 0.6.0, pass `--qupath_bin /stornext/System/data/software/rhel/9/base/tools/QuPath/0.6.0/bin/QuPath`.
-
-Optional:
-
-- `--script` Groovy script path (default: `bin/export_large_annotation_region.groovy`).
-	Relative paths are resolved from the pipeline directory.
-- `--target_annotation_names` Comma-separated annotation names (default: `annotation_1`).
-	Use an empty string (`""`) to export all annotations.
-- `--downsample` Export downsample factor (default: `1.0`).
-- `--compression_type` OME-TIFF compression type for QuPath writer (default: `LZW`).
-- `--output_subdir` QuPath project-side output subdirectory name (default: `ExportedAnnotations`).
-- `--tile_size` OME writer tile width/height in pixels (default: `512`).
-- `--num_cpus` Threads used by QuPath writer parallelization (default: `36`).
-- `--big_tiff` Enable BigTIFF output for large files (default: `true`).
-- `--build_pyramid` Enable pyramidal OME-TIFF output (default: `true`).
-- `--outdir` Output directory for published results (default: `results`).
-- `--publish_dir_mode` Nextflow `publishDir` mode (default: `copy`).
+- images that are rotated, cropped or otherwise transformed in QuPath
+- RGB images, z-stacks, time series, and images that are not a TIFF file with one plane per channel
+- images whose size, pixel type or number of channels in the file is not the same as in QuPath
+- `--compression_type` `JPEG`, `J2K` or `J2K_LOSSY`, or a `--tile_size` that is not a multiple of 16
 
 ## Usage
 
-Run on HPC with Slurm resources matching the default medium profile (36 CPUs, 450 GB RAM):
-
 ```bash
-nextflow run main.nf \
+module load nextflow/25.10.0
+nextflow run WEHI-SODA-Hub/export_large_annotation_regions \
 	--project /vast/projects/project_name/Qupath_project/project.qpproj \
-	--qupath_bin /stornext/System/data/software/rhel/9/base/tools/QuPath/0.7.0/bin/QuPath \
-	--script bin/export_large_annotation_region.groovy \
 	--target_annotation_names annotation_1,annotation_2 \
-	--downsample 1.0 \
-	--compression_type LZW \
-	--output_subdir ExportedAnnotations \
-	--tile_size 512 \
-	--num_cpus 36 \
-	--big_tiff true \
-	--build_pyramid true \
 	--outdir /path/to/output
 ```
 
-## Resource profiles
+Save the project in QuPath before the run. The pipeline reads the saved project. If you change annotations after a run, start a new run without `-resume`: with `-resume`, Nextflow uses the annotations of the earlier run.
 
-The pipeline defaults to the `standard` profile, configured with medium resources.
+## Parameters
 
-| Profile | Executor | Queue | CPUs (`process_heavy`) | Memory (`process_heavy`) | Time (`process_heavy`) |
-|---|---|---|---:|---:|---:|
-| `standard` (default) | slurm | regular | 36 | 450 GB | 24h |
-| `small` | slurm | regular | 16 | 128 GB | 24h |
-| `medium` | slurm | regular | 36 | 450 GB | 24h |
-| `large` | slurm | regular | 64 | 1200 GB | 24h |
+| Parameter | Default | Description |
+|---|---|---|
+| `--project` | required | QuPath project file (`.qpproj`) |
+| `--outdir` | `results` | Output directory |
+| `--target_annotation_names` | empty | Comma-separated annotation names. Upper and lower case are treated the same. Empty exports all annotations. |
+| `--writer` | `auto` | `auto`: Python, and QuPath for the images listed above. `python`: Python only; the run fails if an image needs QuPath. `qupath`: QuPath for all images. |
+| `--downsample` | `1.0` | Downsample factor (`1.0` = full resolution) |
+| `--compression_type` | `LZW` | `LZW`, `ZLIB`, `UNCOMPRESSED`, `DEFAULT`, `JPEG`, `J2K` or `J2K_LOSSY` |
+| `--tile_size` | `512` | Tile width and height in pixels |
+| `--build_pyramid` | `true` | Also write levels downsampled 4 and 16 times |
+| `--big_tiff` | `true` | Write BigTIFF, which is needed for files larger than 4 GB |
+| `--qupath_bin` | `/stornext/System/data/software/rhel/9/base/tools/QuPath/0.7.0/bin/QuPath` | QuPath executable |
+| `--num_cpus` | `36` | Threads of the QuPath writer. Not used by `EXPORT_REGIONS`. |
+| `--script` | `bin/export_large_annotation_region.groovy` | Groovy script of the QuPath writer |
+| `--publish_dir_mode` | `copy` | Nextflow `publishDir` mode |
 
-Use `-profile small`, `-profile medium`, or `-profile large` to override the default resource profile.
+## Resources
+
+| Process | CPUs | Memory | Time |
+|---|---:|---:|---:|
+| `DESCRIBE_PROJECT` | 2 | 8 or 16 GB | 1 h |
+| `EXPORT_REGIONS` | 8 | 64 GB | 6 h |
+
+`EXPORT_REGIONS` uses the same values in every profile. The memory it needs depends on the size of the largest region: about 3 bytes per pixel, plus 0.14 bytes per pixel for each channel (16-bit images). For example, a region of 44,000 x 35,000 px with 34 channels used 15 GB. A task that runs out of memory or time is run again with more, up to two times.
+
+The profile sets the resources of the QuPath writer (`EXPORT_LARGE_ANNOTATION_REGIONS`):
+
+| Profile | CPUs | Memory | Time |
+|---|---:|---:|---:|
+| `standard` (default) | 48 | 450 GB | 48 h |
+| `small` | 16 | 128 GB | 48 h |
+| `medium` | 36 | 380 GB | 48 h |
+| `large` | 64 | 1200 GB | 48 h |
+
+All profiles use the `regular` Slurm partition. `EXPORT_REGIONS` runs in a container. Apptainer is used by default; add `singularity`, `docker` or `conda` to `-profile` to change this, for example `-profile singularity,medium`. QuPath does not run in a container.
 
 ## Outputs
 
-- `ExportedAnnotations/` containing exported `.ome.tif` region files.
-- `qupath_large_annotation_export.log` with full QuPath run logs.
-- `pipeline_info/` with the run records:
-  - `execution_report_<time>.html`: Nextflow execution report (per-task CPU, memory, time; status of every task).
-  - `execution_timeline_<time>.html`: timeline of all tasks.
-  - `execution_trace_<time>.txt`: per-task table (status, exit code, duration, %CPU, peak memory, read/write).
-  - `pipeline_dag_<time>.html`: workflow diagram.
-  - `run_info_<time>.json`: all parameters (including `qupath_bin`, which gives the QuPath version), pipeline name, version, Git revision and commit, Nextflow version, run name and command line.
+- `ExportedAnnotations/<image>_<annotation>.ome.tif`: one file per annotation. Annotations with the same name get `_2`, `_3` and so on. Annotations without a name use `Unnamed`. If two images in the project have the same name, `_entry<ID>` is added after the image name.
+- `describe_project.log`: images and annotations found, and the images that were skipped.
+- `annotation_export_*.log`: size and time of each region (Python).
+- `qupath_large_annotation_export_*.log`: log of the QuPath writer.
+- `pipeline_info/`: Nextflow report, timeline, trace, DAG, and `run_info_<time>.json` with all parameters and the pipeline version.
 
-## Notes
+Channel names, channel colours and the pixel size are taken from the QuPath project.
 
-- Groovy export settings are now pipeline parameters, so you can change them via CLI without editing the script.
-- QuPath bundles its own JRE (Java 25 in 0.7.0, Java 21 in 0.6.0), so no `module load java` step is required for headless runs — the pipeline invokes the `QuPath` launcher directly.
+## Differences between the two writers
 
+- At full resolution the pixel values are the same. Pixels on the outline of the annotation can differ.
+- With `--downsample` above 1, and in the lower pyramid levels, Python averages the source pixels. The values are close to those of QuPath but not the same.
+- The part of an annotation that is outside the image is filled with 0.
+- Lines and points have no area. Python skips them with a warning.
+- Python stops the run with an error if a region cannot be exported. The QuPath writer writes the error to its log and continues.
+
+## Tests
+
+```bash
+python -m pytest tests
+```
+
+The packages are listed in `envs/export_regions.yml`; `pytest` is also needed.

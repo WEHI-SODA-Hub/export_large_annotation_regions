@@ -1,0 +1,9 @@
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - numpy=1.26.4
+  - tifffile=2025.6.11
+  - imagecodecs=2024.12.30
+  - rasterio=1.4.3
+  - shapely=2.0.6
